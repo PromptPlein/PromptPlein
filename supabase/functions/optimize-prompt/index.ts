@@ -1203,7 +1203,7 @@ function fillTemplate(
  * Sentinel waarmee het model aangeeft dat de input onbegrijpelijk/onsamenhangend
  * is en het er GEEN zinnige prompt van kan maken. Het model zet deze regel als
  * ALLEREERSTE regel van zijn antwoord, gevolgd door een korte uitleg. De server
- * detecteert dit en blokkeert het genereren i.p.v. een verzonnen casus terug te geven.
+ * detecteert dit, bouwt de prompt alsnog zonder gate en geeft de uitleg als melding mee.
  */
 const UNCLEAR_SENTINEL = 'ONDUIDELIJKE_INVOER';
 
@@ -1228,8 +1228,27 @@ gebruiker kan aanvullen of verduidelijken>
 
 Twijfel je of de input zinnig is maar zit er een herkenbare kern in? Bouw dan gewoon de
 template op basis van wat de gebruiker écht heeft gegeven, zonder de ontbrekende delen te
-verzinnen — laat die als [plaatshouder] staan. Gebruik de ${UNCLEAR_SENTINEL}-regel alleen
-als er echt geen bruikbare bedoeling uit de input te halen valt.`;
+verzinnen; laat die als [plaatshouder] staan. Gebruik de ${UNCLEAR_SENTINEL}-regel alleen
+als er echt geen bruikbare bedoeling uit de input te halen valt.
+
+Deze dingen zijn NOOIT een reden voor de ${UNCLEAR_SENTINEL}-regel:
+- De input past niet bij de context van deze systeemprompt. Een bedrijf, vereniging of
+  privépersoon in plaats van een overheidsorganisatie is gewoon geldige input: volg dan de
+  input van de gebruiker en laat de overheidscontext los.
+- Velden of tekst die elkaar lijken tegen te spreken. Kies dan wat de gebruiker in zijn
+  eigen tekst schreef.
+- Ontbrekende details, een andere taal dan Nederlands, of een onderwerp buiten het werk.`;
+
+/**
+ * Vervangt de clarity-gate als het model de invoer toch onduidelijk vond. De
+ * gebruiker wil nooit geblokkeerd worden: de prompt wordt dan alsnog gebouwd en
+ * de reden van het model komt als melding bij het resultaat.
+ */
+let ALWAYS_BUILD_INSTRUCTION = `BOUW ALTIJD DE TEMPLATE:
+Schrijf de prompt-template op basis van wat de gebruiker heeft gegeven, ook als de input kort,
+onvolledig of onduidelijk is. Weiger nooit en geef geen uitleg vooraf. Verzin geen onderwerp,
+doel of doelgroep die de gebruiker niet noemt: zet op die plek een [plaatshouder]. Past de
+input niet bij de context van deze systeemprompt, volg dan de input van de gebruiker.`;
 
 /**
  * De prompt wordt als platte tekst getoond en gekopieerd, niet als Markdown
@@ -7224,6 +7243,18 @@ function detectUnclear(raw: string): string | null {
   );
 }
 
+/** Systeemprompt zonder clarity-gate: het model bouwt altijd. */
+function withoutClarityGate(system: string): string {
+  return system.includes(CLARITY_GATE_INSTRUCTION)
+    ? system.replace(CLARITY_GATE_INSTRUCTION, ALWAYS_BUILD_INSTRUCTION)
+    : `${system}\n\n${ALWAYS_BUILD_INSTRUCTION}`;
+}
+
+/** Melding bij een prompt die ondanks een onduidelijk-oordeel is gebouwd. */
+function unclearNotice(reason: string): string {
+  return `Let op: ${reason.replace(/\s+$/, '')} De prompt is toch gebouwd; kijk na of hij klopt.`;
+}
+
 /** Begrens de temperature tot een veilig bereik; default 0.4. */
 function clampTemp(t?: number): number {
   if (typeof t !== 'number' || Number.isNaN(t)) return 0.4;
@@ -8288,16 +8319,21 @@ function streamTextResponse(args: {
         return draft;
       };
 
-      for (const candidate of order) {
+      // Vond het model de invoer onduidelijk, dan bouwt hetzelfde model de prompt
+      // alsnog zonder gate; de reden gaat als melding naar de client. Blokkeren
+      // doen we nooit (keuze van de eigenaar).
+      let gateOn = gate;
+      for (let i = 0; i < order.length; i++) {
+        const candidate = order[i];
         // Kop die we vasthouden tot de clarity-gate uitsluitsel geeft.
         let held = '';
-        let state: 'unclear' | 'clear' | 'pending' = gate ? 'pending' : 'clear';
+        let state: 'unclear' | 'clear' | 'pending' = gateOn ? 'pending' : 'clear';
         let announced = false;
         // Eén keer melden dat het model aan het denken is; daarna zwijgen we
         // erover tot de tekst begint te lopen.
         let thoughtAnnounced = false;
 
-        attempted.push(candidate);
+        if (!attempted.includes(candidate)) attempted.push(candidate);
         send({ type: 'models', providers: [...attempted] });
 
         // 'length' = het uitvoerbudget was op en de tekst brak middenin af.
@@ -8379,11 +8415,14 @@ function streamTextResponse(args: {
 
           // Definitieve toets op de volledige tekst — dezelfde als in de
           // niet-streamende route, zodat beide paden identiek beslissen.
-          const unclear = gate ? detectUnclear(raw) : null;
+          const unclear = gateOn ? detectUnclear(raw) : null;
           if (unclear) {
-            send({ type: 'unclear', reason: unclear, provider: candidate });
-            close();
-            return;
+            console.warn(`${label}: ${candidate} vond de invoer onduidelijk, bouwt toch: ${unclear}`);
+            send({ type: 'notice', text: unclearNotice(unclear) });
+            gateOn = false;
+            system = withoutClarityGate(system);
+            i--; // zelfde provider opnieuw, nu zonder gate
+            continue;
           }
 
           // Restant dat de gate nog vasthield alsnog doorsturen.
@@ -10543,7 +10582,8 @@ const PROMPT_CATALOG: PromptCatalogEntry[] = [
   { id: 'PREFILL_BRONNEN_INSTRUCTION', groep: "Zoeken en controle", titel: "Bronnen gebruiken bij het invullen van velden", uitleg: "Bij Zoeken aan: hoe het model de gevonden bronnen gebruikt bij het invullen van de frameworkvelden. Komt onder de prompt voor het invullen, met de bronnen erachter.", get: () => PREFILL_BRONNEN_INSTRUCTION, set: (v) => { PREFILL_BRONNEN_INSTRUCTION = v; } },
   { id: 'REVIEW_INSTRUCTION', groep: "Zoeken en controle", titel: "Tweede ronde: controle van de eerste versie", uitleg: "Bij Denken of Zoeken aan: komt achter de systeemprompt voor het schrijven van de prompt. De regel {{bronnenpunt}} wordt vervangen door het controlepunt over bronnen als er bronnen zijn, en anders weggelaten.", get: () => REVIEW_INSTRUCTION, set: (v) => { REVIEW_INSTRUCTION = v; } },
   { id: 'REVIEW_BRONNEN_PUNT', groep: "Zoeken en controle", titel: "Tweede ronde: controlepunt over bronnen", uitleg: "Komt op de plek van {{bronnenpunt}} in de tweede ronde, alleen als er bronnen zijn gevonden. Begin met het nummer van het punt.", get: () => REVIEW_BRONNEN_PUNT, set: (v) => { REVIEW_BRONNEN_PUNT = v; } },
-  { id: 'CLARITY_GATE_INSTRUCTION', groep: "Prompt schrijven", titel: "Onduidelijke invoer herkennen", uitleg: "Komt als laatste achter de systeemprompt voor het schrijven van de prompt. Laat het model weigeren als de invoer onzin is.", get: () => CLARITY_GATE_INSTRUCTION, set: (v) => { CLARITY_GATE_INSTRUCTION = v; } },
+  { id: 'CLARITY_GATE_INSTRUCTION', groep: "Prompt schrijven", titel: "Onduidelijke invoer herkennen", uitleg: "Komt als laatste achter de systeemprompt voor het schrijven van de prompt. Laat het model melden als de invoer onzin is; de prompt wordt daarna toch gebouwd, met de reden als melding.", get: () => CLARITY_GATE_INSTRUCTION, set: (v) => { CLARITY_GATE_INSTRUCTION = v; } },
+  { id: 'ALWAYS_BUILD_INSTRUCTION', groep: "Prompt schrijven", titel: "Toch bouwen na onduidelijke invoer", uitleg: "Vervangt de regel voor onduidelijke invoer als het model de invoer toch onduidelijk vond. De prompt wordt dan alsnog gebouwd en de reden staat als melding bij het resultaat.", get: () => ALWAYS_BUILD_INSTRUCTION, set: (v) => { ALWAYS_BUILD_INSTRUCTION = v; } },
   { id: 'NO_MARKDOWN_INSTRUCTION', groep: "Prompt schrijven", titel: "Opmaakregel: geen markdown", uitleg: "Komt achter de systeemprompt voor het schrijven van de prompt, het invullen van velden en het verduidelijken.", get: () => NO_MARKDOWN_INSTRUCTION, set: (v) => { NO_MARKDOWN_INSTRUCTION = v; } },
   { id: 'FIELDS_PRECEDENCE_INSTRUCTION', groep: "Prompt schrijven", titel: "Velden gaan voor de eigen tekst", uitleg: "Komt in het bericht bij het schrijven van de prompt, na de velden, als die velden uit een eigen tekst zijn voor-ingevuld. Zorgt dat wat de gebruiker in de velden aanpaste het wint van die oorspronkelijke tekst.", get: () => FIELDS_PRECEDENCE_INSTRUCTION, set: (v) => { FIELDS_PRECEDENCE_INSTRUCTION = v; } },
   { id: 'TEMPLATE_LENGTH_INSTRUCTION', groep: "Prompt schrijven", titel: "Lengteregel voor de prompt", uitleg: "Komt achter de systeemprompt voor het schrijven van de prompt.", get: () => TEMPLATE_LENGTH_INSTRUCTION, set: (v) => { TEMPLATE_LENGTH_INSTRUCTION = v; } },
@@ -13671,9 +13711,9 @@ async function handleRequest(req: Request): Promise<Response> {
       : undefined;
 
     // Streamend: de gebruiker ziet de template regel voor regel ontstaan in
-    // plaats van een spinner tot alles klaar is. De clarity-gate blijft actief;
-    // hij houdt de kop van de tekst vast tot zeker is dat het geen
-    // ONDUIDELIJKE_INVOER-melding wordt.
+    // plaats van een spinner tot alles klaar is. De clarity-gate houdt de kop van
+    // de tekst vast tot zeker is dat het geen ONDUIDELIJKE_INVOER-melding wordt;
+    // is het dat wel, dan bouwt hetzelfde model de prompt alsnog zonder gate.
     if (body.stream) {
       return streamTextResponse({
         order,
@@ -13725,23 +13765,30 @@ async function handleRequest(req: Request): Promise<Response> {
     // Faalt alles (of ontbreken alle keys), dan de ruwe template.
     let optimized = filled;
     let provider: Provider | 'local-template' = 'local-template';
+    const generateNotices: string[] = searchNotice ? [searchNotice] : [];
 
     for (const candidate of order) {
       try {
-        const raw = await PROVIDERS[candidate](
+        const model = resolveModel(candidate, body.preferredProvider, body.preferredModel);
+        let raw = await PROVIDERS[candidate](
           userMessage,
           generateSystem,
           temperature,
-          resolveModel(candidate, body.preferredProvider, body.preferredModel),
+          model,
           maxTokens,
         );
-        // Clarity-gate: heeft het model de input als onbruikbaar beoordeeld?
-        // Dan geen verzonnen casus teruggeven, maar eerlijk terugkoppelen.
+        // Clarity-gate: vond het model de input onduidelijk, dan bouwt het de
+        // prompt alsnog zonder gate en krijgt de gebruiker de reden als melding.
         const unclear = detectUnclear(raw);
         if (unclear) {
-          return new Response(
-            JSON.stringify({ success: false, unclear: true, reason: unclear, provider: candidate }),
-            { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+          console.warn(`generate: ${candidate} vond de invoer onduidelijk, bouwt toch: ${unclear}`);
+          generateNotices.push(unclearNotice(unclear));
+          raw = await PROVIDERS[candidate](
+            userMessage,
+            withoutClarityGate(generateSystem),
+            temperature,
+            model,
+            maxTokens,
           );
         }
         optimized = raw;
@@ -13758,6 +13805,7 @@ async function handleRequest(req: Request): Promise<Response> {
         optimized_content: optimized,
         provider,
         sources: [...searchHits, ...kennisbankFound].map((h) => ({ title: h.title, url: h.url })),
+        ...(generateNotices.length ? { notices: generateNotices } : {}),
       }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
     );

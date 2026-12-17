@@ -550,6 +550,7 @@ export async function optimizePrompt(args: {
           success: true,
           provider: (data.provider as OptimizeResult['provider']) ?? 'claude',
           ...(data.sources?.length ? { sources: data.sources } : {}),
+          ...(data.notices?.length ? { notices: data.notices } : {}),
         };
       }
       throw new Error(data.error ?? 'Onbekende fout van de optimalisatie-service');
