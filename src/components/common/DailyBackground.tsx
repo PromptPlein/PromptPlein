@@ -1,17 +1,33 @@
 import { lazy, Suspense, useMemo } from 'react';
 
-// De achtergrond rouleert per kalenderdag langs zeven varianten. Vier zijn shaders
-// in Three.js (tegels, getij, polder, lucht), drie tekenen in Canvas 2D (kavels,
-// netwerk, regels). Alles is lazy, zodat de pagina direct rendert en three.js
-// alleen laadt op een dag die het nodig heeft.
+// De achtergrond rouleert per kalenderdag langs elf varianten. Vijf zijn shaders
+// in Three.js (tegels, getij, polder, lucht, vuurtoren), zes tekenen in Canvas 2D
+// (kavels, netwerk, regels, regen, sterren, alineas). Alles is lazy, zodat de
+// pagina direct rendert en three.js alleen laadt op een dag die het nodig heeft.
 const DashboardBackground = lazy(() => import('@/components/three/DashboardBackground'));
 const PromptLinesBackground = lazy(() => import('@/components/common/PromptLinesBackground'));
 const KavelsBackground = lazy(() => import('@/components/common/KavelsBackground'));
 const NetwerkBackground = lazy(() => import('@/components/common/NetwerkBackground'));
+const RegenBackground = lazy(() => import('@/components/common/RegenBackground'));
+const SterrenBackground = lazy(() => import('@/components/common/SterrenBackground'));
+const AlineasBackground = lazy(() => import('@/components/common/AlineasBackground'));
 
-// Shader en canvas om en om. Zeven varianten op zeven dagen: elke weekdag houdt
-// zo zijn eigen achtergrond.
-const VARIANTS = ['tegels', 'kavels', 'getij', 'netwerk', 'polder', 'regels', 'lucht'] as const;
+// Zoveel mogelijk shader en canvas om en om, en wat op elkaar lijkt niet naast
+// elkaar (regen en lucht, regels en alinea's, vuurtoren en sterren). Elf is geen
+// veelvoud van zeven, dus de achtergrond schuift elke week een weekdag op.
+const VARIANTS = [
+  'tegels',
+  'regen',
+  'polder',
+  'alineas',
+  'getij',
+  'kavels',
+  'vuurtoren',
+  'netwerk',
+  'lucht',
+  'sterren',
+  'regels',
+] as const;
 type Variant = (typeof VARIANTS)[number];
 
 // Grondkleur, zichtbaar zolang de achtergrond nog laadt.
@@ -23,6 +39,10 @@ const BASE_CLASS: Record<Variant, string> = {
   polder: 'bg-rijksblauw-900',
   regels: 'bg-rijksblauw-900',
   lucht: 'bg-rijksblauw-800',
+  vuurtoren: 'bg-rijksblauw-900',
+  regen: 'bg-rijksblauw-800',
+  sterren: 'bg-rijksblauw-900',
+  alineas: 'bg-rijksblauw-800',
 };
 
 function variantForToday(): Variant {
@@ -46,6 +66,12 @@ function Background({ variant }: { variant: Variant }) {
       return <KavelsBackground />;
     case 'netwerk':
       return <NetwerkBackground />;
+    case 'regen':
+      return <RegenBackground />;
+    case 'sterren':
+      return <SterrenBackground />;
+    case 'alineas':
+      return <AlineasBackground />;
     default:
       return <DashboardBackground variant={variant} />;
   }

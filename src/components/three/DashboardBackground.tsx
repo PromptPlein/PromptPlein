@@ -4,7 +4,7 @@ import { Canvas, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { rijksblauw, nadruk, hexToVec3 } from '@/config/brandColors';
 
-// Heldachtergrond in WebGL met twee varianten, beide decoratief (pointer-events:
+// Heldachtergrond in WebGL met vijf varianten, alle decoratief (pointer-events:
 // none in de wrapper):
 //  - tegels: een raster van vierkantjes dat in golven oplicht, afgeleid van het
 //    logo. Heel af en toe kleurt een tegel rood; het midden blijft rustig zodat
@@ -15,8 +15,10 @@ import { rijksblauw, nadruk, hexToVec3 } from '@/config/brandColors';
 //    één golfrand een paar seconden rood.
 //  - lucht: een Hollandse lucht met wolken boven een lage horizon. Af en toe slaat
 //    er aan de rand een rode bliksem door, zodat het midden rustig blijft.
+//  - vuurtoren: een toren op het duin rechts, met een bundel die rondgaat over de
+//    zee. Om de drie rondes valt de bundel even in de rode sector.
 
-export type ShaderBackground = 'tegels' | 'polder' | 'getij' | 'lucht';
+export type ShaderBackground = 'tegels' | 'polder' | 'getij' | 'lucht' | 'vuurtoren';
 
 const vertexShader = /* glsl */ `
   varying vec2 vUv;
@@ -218,11 +220,62 @@ const luchtShader = /* glsl */ `
   }
 `;
 
+const vuurtorenShader = /* glsl */ `
+  void main() {
+    vec2 uv = gl_FragCoord.xy / uResolution;
+    float aspect = uResolution.x / uResolution.y;
+    float horizon = 0.3;
+    vec3 sky = mix(${hexToVec3(rijksblauw[800])}, ${hexToVec3(rijksblauw[900])}, smoothstep(horizon, 1.0, uv.y));
+    sky += ${hexToVec3(rijksblauw[600])} * 0.25 * exp(-(uv.y - horizon) * 6.0) * step(horizon, uv.y);
+    vec3 sea = mix(${hexToVec3(rijksblauw[900])}, ${hexToVec3(rijksblauw[800])}, uv.y / horizon);
+    float ripple = snoise(vec2(uv.x * aspect * 3.0, uv.y * 60.0 - uTime * 0.6)) * 0.5 + 0.5;
+    sea += ${hexToVec3(rijksblauw[700])} * 0.25 * ripple * smoothstep(0.0, horizon, uv.y);
+    vec3 col = uv.y > horizon ? sky : sea;
+
+    // Duin met de toren aan de rechterkant, ver van het paneel.
+    float dune = horizon + 0.05 * exp(-pow((uv.x - 0.88) * 7.0, 2.0)) + snoise(vec2(uv.x * 8.0, 2.0)) * 0.004;
+    float landMask = 1.0 - smoothstep(dune - 1.5 / uResolution.y, dune + 1.5 / uResolution.y, uv.y);
+    col = mix(col, ${hexToVec3(rijksblauw[900])} * 0.8, landMask * step(0.7, uv.x));
+    vec2 lampUv = vec2(0.88, horizon + 0.2);
+    float towerW = 0.012 * (1.0 + (lampUv.y - uv.y) * 0.6);
+    float tower = step(abs(uv.x - lampUv.x) * aspect, towerW) * step(uv.y, lampUv.y) * step(horizon, uv.y);
+    col = mix(col, ${hexToVec3(rijksblauw[900])} * 0.7, tower);
+    float band = tower * step(0.5, fract((uv.y - horizon) * 22.0));
+    col = mix(col, ${hexToVec3(rijksblauw[300])} * 0.35, band * 0.6);
+
+    // De bundel gaat rond. Om de drie rondes valt hij even in de rode sector.
+    vec2 p = vec2((uv.x - lampUv.x) * aspect, uv.y - lampUv.y);
+    float phi = uTime * 0.45;
+    float c = cos(phi);
+    float s = sin(phi);
+    float dir = c < 0.0 ? -1.0 : 1.0;
+    float along = p.x * dir;
+    float spread = 0.02 + along * 0.09;
+    float off = abs(p.y - along * 0.025);
+    float beam = step(0.0, along) * (1.0 - smoothstep(spread * 0.5, spread, off)) * exp(-along * 0.8) * abs(c);
+    float turn = floor((phi + 1.5708) / 6.28318);
+    float sector = step(1.5, mod(turn, 3.0)) * (1.0 - smoothstep(-0.97, -0.9, c));
+    vec3 beamCol = mix(${hexToVec3(rijksblauw[100])}, ${hexToVec3(nadruk)}, sector);
+    vec2 fromCenter = (uv - 0.5) * vec2(1.0, 1.7);
+    float calm = smoothstep(0.08, 0.6, length(fromCenter));
+    col += beamCol * beam * 0.45 * mix(0.35, 1.0, calm);
+    float facing = pow(max(s, 0.0), 10.0);
+    float lamp = exp(-length(p) * 45.0) * (0.5 + facing * 1.5) + exp(-length(p) * 7.0) * facing * 0.35;
+    col += mix(${hexToVec3(rijksblauw[50])}, ${hexToVec3(nadruk)}, sector) * lamp;
+    // Glinstering op het water onder de lamp.
+    float glint = step(uv.y, horizon) * exp(-abs(uv.x - lampUv.x) * aspect * 9.0) * ripple * facing * 0.5;
+    col += ${hexToVec3(rijksblauw[100])} * glint;
+    col = mix(${hexToVec3(rijksblauw[900])}, col, mix(0.6, 1.0, calm));
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
 const FRAGMENT_SHADERS: Record<ShaderBackground, string> = {
   tegels: shaderHeader + tegelsShader,
   polder: shaderHeader + polderShader,
   getij: shaderHeader + getijShader,
   lucht: shaderHeader + luchtShader,
+  vuurtoren: shaderHeader + vuurtorenShader,
 };
 
 function ShaderPlane({ variant }: { variant: ShaderBackground }) {
